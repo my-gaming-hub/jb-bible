@@ -15,6 +15,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Download complete public-domain Bible texts
+        run: |
+          mkdir -p app/src/main/assets
+          curl -fL --retry 3 "https://raw.githubusercontent.com/midvash/bible-data/main/versions/en/kjv/kjv.json" -o app/src/main/assets/kjv.json
+          curl -fL --retry 3 "https://raw.githubusercontent.com/midvash/bible-data/main/versions/en/web/web.json" -o app/src/main/assets/web.json
+          test -s app/src/main/assets/kjv.json
+          test -s app/src/main/assets/web.json
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
