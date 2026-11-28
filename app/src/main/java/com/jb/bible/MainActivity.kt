@@ -129,7 +129,9 @@ fun BibleApp() {
             .putString("notes", JSONObject().apply { notes.forEach { (k,v) -> put(k,v) } }.toString())
             .putString("prayers", JSONArray(prayers).toString())
             .putStringSet("done", doneDays.map { it.toString() }.toSet())
-            .putBoolean("light", lightTheme).putFloat("font", fontSize)\n            .putString("lastBook", lastBook).putInt("lastChapter", lastChapter)\n            .putStringSet("readChapters", completedChapters.toSet()).apply()
+            .putBoolean("light", lightTheme).putFloat("font", fontSize)
+            .putString("lastBook", lastBook).putInt("lastChapter", lastChapter)
+            .putStringSet("readChapters", completedChapters.toSet()).apply()
     }
 
     LaunchedEffect(translation) {
