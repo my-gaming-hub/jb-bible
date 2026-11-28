@@ -1,5 +1,6 @@
 package com.jb.bible
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,27 +16,24 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Calendar
 
 private val Navy = Color(0xFF101D35)
 private val Gold = Color(0xFFE8C875)
-private val books = listOf(
-    "Genesis","Exodus","Leviticus","Numbers","Deuteronomy","Joshua","Judges","Ruth",
-    "1 Samuel","2 Samuel","1 Kings","2 Kings","1 Chronicles","2 Chronicles","Ezra","Nehemiah",
-    "Esther","Job","Psalms","Proverbs","Ecclesiastes","Song of Solomon","Isaiah","Jeremiah",
-    "Lamentations","Ezekiel","Daniel","Hosea","Joel","Amos","Obadiah","Jonah","Micah","Nahum",
-    "Habakkuk","Zephaniah","Haggai","Zechariah","Malachi","Matthew","Mark","Luke","John",
-    "Acts","Romans","1 Corinthians","2 Corinthians","Galatians","Ephesians","Philippians",
-    "Colossians","1 Thessalonians","2 Thessalonians","1 Timothy","2 Timothy","Titus","Philemon",
-    "Hebrews","James","1 Peter","2 Peter","1 John","2 John","3 John","Jude","Revelation"
-)
-
+private val books = listOf("Genesis","Exodus","Leviticus","Numbers","Deuteronomy","Joshua","Judges","Ruth","1 Samuel","2 Samuel","1 Kings","2 Kings","1 Chronicles","2 Chronicles","Ezra","Nehemiah","Esther","Job","Psalms","Proverbs","Ecclesiastes","Song of Solomon","Isaiah","Jeremiah","Lamentations","Ezekiel","Daniel","Hosea","Joel","Amos","Obadiah","Jonah","Micah","Nahum","Habakkuk","Zephaniah","Haggai","Zechariah","Malachi","Matthew","Mark","Luke","John","Acts","Romans","1 Corinthians","2 Corinthians","Galatians","Ephesians","Philippians","Colossians","1 Thessalonians","2 Thessalonians","1 Timothy","2 Timothy","Titus","Philemon","Hebrews","James","1 Peter","2 Peter","1 John","2 John","3 John","Jude","Revelation")
 data class VerseLine(val number: Int, val text: String)
 data class ChapterText(val number: Int, val verses: List<VerseLine>)
 data class BookText(val name: String, val chapters: List<ChapterText>)
+data class VerseRef(val book: String, val chapter: Int, val verse: Int, val text: String, val translation: String) {
+    val key: String get() = "$book|$chapter|$verse|$translation"
+    val label: String get() = "$book $chapter:$verse ($translation)"
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -46,194 +44,213 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun JBTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Gold, onPrimary = Navy, secondary = Gold,
-            background = Navy, surface = Color(0xFF172640),
-            onBackground = Color.White, onSurface = Color.White
-        ), content = content
-    )
+    MaterialTheme(colorScheme = darkColorScheme(primary = Gold, onPrimary = Navy, secondary = Gold, background = Navy, surface = Color(0xFF172640), onSurface = Color.White), content = content)
 }
 
 @Composable
 fun BibleApp() {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("jb_bible", 0) }
     var tab by remember { mutableStateOf("Home") }
-    var translation by remember { mutableStateOf("KJV") }
+    var translation by remember { mutableStateOf(prefs.getString("translation", "KJV") ?: "KJV") }
     var search by remember { mutableStateOf("") }
+    var verseSearch by remember { mutableStateOf("") }
     var selectedBook by remember { mutableStateOf<String?>(null) }
     var selectedChapter by remember { mutableStateOf<Int?>(null) }
     var bible by remember { mutableStateOf<List<BookText>>(emptyList()) }
     var loadError by remember { mutableStateOf(false) }
-    val context = androidx.compose.ui.platform.LocalContext.current
+    var lightTheme by remember { mutableStateOf(prefs.getBoolean("light", false)) }
+    var fontSize by remember { mutableFloatStateOf(prefs.getFloat("font", 18f)) }
+    val bookmarks = remember { mutableStateListOf<String>().apply { addAll(prefs.getStringSet("bookmarks", emptySet()) ?: emptySet()) } }
+    val highlights = remember { mutableStateListOf<String>().apply { addAll(prefs.getStringSet("highlights", emptySet()) ?: emptySet()) } }
+    val notes = remember { mutableStateMapOf<String, String>().apply {
+        runCatching { JSONObject(prefs.getString("notes", "{}") ?: "{}") }.getOrNull()?.let { o -> o.keys().forEach { k -> put(k, o.optString(k)) } }
+    } }
+    val prayers = remember { mutableStateListOf<String>().apply {
+        runCatching { JSONArray(prefs.getString("prayers", "[]") ?: "[]") }.getOrNull()?.let { a -> for (i in 0 until a.length()) add(a.optString(i)) }
+    } }
+    val doneDays = remember { mutableStateListOf<Int>().apply { addAll((prefs.getStringSet("done", emptySet()) ?: emptySet()).mapNotNull { it.toIntOrNull() }) } }
+    var prayerDraft by remember { mutableStateOf("") }
+    var selectedVerse by remember { mutableStateOf<VerseRef?>(null) }
+    var noteDraft by remember { mutableStateOf("") }
+    var noteDialog by remember { mutableStateOf(false) }
+
+    fun save() {
+        prefs.edit().putString("translation", translation).putStringSet("bookmarks", bookmarks.toSet())
+            .putStringSet("highlights", highlights.toSet())
+            .putString("notes", JSONObject().apply { notes.forEach { (k,v) -> put(k,v) } }.toString())
+            .putString("prayers", JSONArray(prayers).toString())
+            .putStringSet("done", doneDays.map { it.toString() }.toSet())
+            .putBoolean("light", lightTheme).putFloat("font", fontSize).apply()
+    }
 
     LaunchedEffect(translation) {
         try {
             val file = if (translation == "KJV") "kjv.json" else "web.json"
-            val json = context.assets.open(file).bufferedReader().use { it.readText() }
-            val root = JSONObject(json)
-            val bookArray = root.optJSONArray("books") ?: org.json.JSONArray()
-            val parsed = mutableListOf<BookText>()
-            for (i in 0 until bookArray.length()) {
-                val b = bookArray.getJSONObject(i)
-                val name = b.optString("englishName", b.optString("book"))
-                val chapterArray = b.optJSONArray("chapters") ?: org.json.JSONArray()
-                val chapters = mutableListOf<ChapterText>()
-                for (j in 0 until chapterArray.length()) {
-                    val c = chapterArray.getJSONObject(j)
-                    val chapterNumber = c.optInt("chapter", j + 1)
-                    val verseArray = c.optJSONArray("verses") ?: org.json.JSONArray()
-                    val verses = mutableListOf<VerseLine>()
-                    for (k in 0 until verseArray.length()) {
-                        val v = verseArray.getJSONObject(k)
-                        verses.add(VerseLine(v.optInt("number", k + 1), v.optString("text")) )
-                    }
-                    chapters.add(ChapterText(chapterNumber, verses))
-                }
-                parsed.add(BookText(name, chapters))
+            val root = JSONObject(context.assets.open(file).bufferedReader().use { it.readText() })
+            val arr = root.optJSONArray("books") ?: JSONArray()
+            bible = (0 until arr.length()).map { i ->
+                val b = arr.getJSONObject(i)
+                val ca = b.optJSONArray("chapters") ?: JSONArray()
+                BookText(b.optString("englishName", b.optString("book")), (0 until ca.length()).map { j ->
+                    val c = ca.getJSONObject(j)
+                    val va = c.optJSONArray("verses") ?: JSONArray()
+                    ChapterText(c.optInt("chapter", j + 1), (0 until va.length()).map { k ->
+                        val v = va.getJSONObject(k); VerseLine(v.optInt("number", k + 1), v.optString("text"))
+                    })
+                })
             }
-            bible = parsed
-            loadError = parsed.isEmpty()
-        } catch (_: Exception) {
-            bible = emptyList()
-            loadError = true
-        }
+            loadError = bible.isEmpty()
+        } catch (_: Exception) { bible = emptyList(); loadError = true }
+    }
+    val allVerses = remember(bible, translation) { bible.flatMap { b -> b.chapters.flatMap { c -> c.verses.map { VerseRef(b.name,c.number,it.number,it.text,translation) } } } }
+    val daily = allVerses.getOrNull(Calendar.getInstance().get(Calendar.DAY_OF_YEAR) % allVerses.size.coerceAtLeast(1))
+
+    fun share(ref: VerseRef) {
+        val intent = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "“${ref.text}”\n${ref.label}\nJB Bible • A JB Creation") }
+        context.startActivity(Intent.createChooser(intent, "Share Bible verse"))
     }
 
-    Scaffold(
-        containerColor = Navy,
+    Scaffold(containerColor = if (lightTheme) Color(0xFFF7F3E9) else Navy,
         bottomBar = {
-            NavigationBar(containerColor = Color(0xFF0B1528), contentColor = Gold) {
-                listOf("Home", "Read", "Saved", "Prayer").forEach { item ->
-                    NavigationBarItem(
-                        selected = tab == item,
-                        onClick = { tab = item; selectedBook = null; selectedChapter = null },
-                        icon = {
-                            Icon(when(item) {
-                                "Home" -> Icons.Default.Home
-                                "Read" -> Icons.Default.MenuBook
-                                "Saved" -> Icons.Default.Bookmark
-                                else -> Icons.Default.Favorite
-                            }, contentDescription = item)
-                        },
-                        label = { Text(item) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Gold, selectedTextColor = Gold,
-                            indicatorColor = Color(0xFF263957),
-                            unselectedIconColor = Color.LightGray,
-                            unselectedTextColor = Color.LightGray
-                        )
-                    )
+            NavigationBar(containerColor = if (lightTheme) Color(0xFFECE5D6) else Color(0xFF0B1528)) {
+                listOf("Home","Read","Saved","Prayer","More").forEach { item ->
+                    NavigationBarItem(selected = tab == item, onClick = { tab = item; selectedBook = null; selectedChapter = null },
+                        icon = { Icon(when(item) { "Home" -> Icons.Default.Home; "Read" -> Icons.Default.MenuBook; "Saved" -> Icons.Default.Bookmark; "Prayer" -> Icons.Default.Favorite; else -> Icons.Default.MoreHoriz }, null) }, label = { Text(item) })
                 }
             }
-        }
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp)) {
-            Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("JB", color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    Text("BIBLE", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("A JB Creation", color = Color.LightGray, fontSize = 11.sp)
-                }
-                Surface(color = Color(0xFF263957), shape = RoundedCornerShape(50)) {
-                    Text("✦  $translation", color = Gold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp))
-                }
+        }) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) { Text("JB", color = Gold, fontWeight = FontWeight.Bold); Text("BIBLE", color = if (lightTheme) Navy else Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold); Text("A JB Creation", color = Color.Gray, fontSize = 11.sp) }
+                Text(translation, color = Gold, fontWeight = FontWeight.Bold)
             }
             when (tab) {
-                "Home" -> HomeScreen(onRead = { tab = "Read" }, translation = translation, onTranslation = { translation = it })
+                "Home" -> {
+                    Text("Welcome to your Bible", color = if (lightTheme) Navy else Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    Text("A quiet place to read, reflect and grow.", color = Color.Gray)
+                    Spacer(Modifier.height(14.dp))
+                    Surface(color = if (lightTheme) Color(0xFFECE5D6) else Color(0xFF1D3150), shape = RoundedCornerShape(18.dp)) {
+                        Column(Modifier.padding(18.dp)) {
+                            Text("VERSE OF THE DAY", color = Gold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text(daily?.text ?: "The LORD is my shepherd; I shall not want.", color = if (lightTheme) Navy else Color.White, fontSize = 21.sp)
+                            Text(daily?.label ?: "Psalm 23:1 (KJV)", color = Gold)
+                            daily?.let { TextButton(onClick = { selectedVerse = it }) { Text("Save or share verse") } }
+                        }
+                    }
+                    Button(onClick = { tab = "Read" }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) { Text("Start reading") }
+                    Text("SELECT TRANSLATION", color = Gold, modifier = Modifier.padding(top = 10.dp))
+                    Row { listOf("KJV","WEB").forEach { v -> FilterChip(selected = translation == v, onClick = { translation = v; save() }, label = { Text(v) }) } }
+                    Text("66 books • Offline Bible • JB Creation", color = Color.Gray, fontSize = 12.sp)
+                }
                 "Read" -> {
                     if (selectedBook == null) {
                         Text("Read the Bible", color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                        Text("Complete Old and New Testament • Offline", color = Color.LightGray, fontSize = 12.sp)
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("Search books") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
-                        Row(Modifier.padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("KJV","WEB").forEach { v ->
-                                FilterChip(selected = translation == v, onClick = { translation = v }, label = { Text(v) })
-                            }
-                        }
-                        if (loadError) Text("Bible text could not be loaded. Please rebuild the app.", color = Color(0xFFFF8A80))
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items((if (bible.isNotEmpty()) bible.map { it.name } else books).filter { it.contains(search, true) }) { book ->
-                                Surface(color = Color(0xFF172640), shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth().clickable { selectedBook = book }) {
-                                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.MenuBook, null, tint = Gold)
-                                        Spacer(Modifier.width(12.dp))
-                                        Text(book, color = Color.White, modifier = Modifier.weight(1f))
-                                        Icon(Icons.Default.ChevronRight, null, tint = Gold)
+                        OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), placeholder = { Text("Find a book") }, singleLine = true)
+                        if (loadError) Text("Bible text failed to load. Rebuild the app.", color = Color.Red)
+                        LazyColumn { items((if (bible.isEmpty()) books else bible.map { it.name }).filter { it.contains(search,true) }) { name -> Tile(name) { selectedBook = name } } }
+                    } else if (selectedChapter == null) {
+                        TextButton(onClick = { selectedBook = null }) { Text("← All books") }
+                        Text(selectedBook!!, color = Gold, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        LazyColumn { items(bible.firstOrNull { it.name == selectedBook }?.chapters ?: emptyList()) { c -> Tile("Chapter ${c.number}") { selectedChapter = c.number } } }
+                    } else {
+                        TextButton(onClick = { selectedChapter = null }) { Text("← ${selectedBook}") }
+                        Text("$selectedBook $selectedChapter • $translation", color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(bible.firstOrNull { it.name == selectedBook }?.chapters?.firstOrNull { it.number == selectedChapter }?.verses ?: emptyList()) { v ->
+                                val ref = VerseRef(selectedBook!!, selectedChapter!!, v.number, v.text, translation)
+                                Surface(color = if (ref.key in highlights) Color(0xFF594B24) else Color.Transparent, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth().clickable { selectedVerse = ref }) {
+                                    Row(Modifier.padding(8.dp), verticalAlignment = Alignment.Top) {
+                                        Text("${v.number}", color = Gold, modifier = Modifier.width(30.dp), fontWeight = FontWeight.Bold)
+                                        Text(v.text, color = if (lightTheme) Navy else Color.White, fontSize = fontSize.sp, lineHeight = (fontSize * 1.5f).sp)
                                     }
                                 }
                             }
                         }
-                    } else if (selectedChapter == null) {
-                        Text("‹  All books", color = Gold, modifier = Modifier.clickable { selectedBook = null })
-                        Spacer(Modifier.height(12.dp))
-                        Text(selectedBook!!, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                        Text("Choose a chapter", color = Color.LightGray)
-                        val book = bible.firstOrNull { it.name == selectedBook }
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(book?.chapters ?: emptyList()) { chapter ->
-                                Surface(color = Color(0xFF172640), shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth().clickable { selectedChapter = chapter.number }) {
-                                    Text("Chapter ${chapter.number}", color = Color.White, modifier = Modifier.padding(16.dp))
-                                }
-                            }
-                        }
-                    } else {
-                        val chapter = bible.firstOrNull { it.name == selectedBook }?.chapters?.firstOrNull { it.number == selectedChapter }
-                        Text("‹  ${selectedBook}", color = Gold, modifier = Modifier.clickable { selectedChapter = null })
-                        Text("Chapter ${selectedChapter}  •  $translation", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(8.dp))
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            items(chapter?.verses ?: emptyList()) { verse ->
-                                Row(verticalAlignment = Alignment.Top) {
-                                    Text("${verse.number}", color = Gold, fontWeight = FontWeight.Bold, modifier = Modifier.width(30.dp))
-                                    Text(verse.text, color = Color.White, fontSize = 17.sp, lineHeight = 27.sp)
-                                }
-                            }
-                        }
+                        Text("Tap a verse for study tools.", color = Color.Gray, fontSize = 11.sp)
                     }
                 }
-                "Saved" -> EmptyScreen("Your bookmarked verses will appear here in the next update.", Icons.Default.Bookmark)
-                else -> EmptyScreen("Your personal prayer journal is coming next.", Icons.Default.Favorite)
+                "Saved" -> {
+                    Text("Saved verses & notes", color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    val saved = allVerses.filter { it.key in bookmarks || it.key in highlights || notes.containsKey(it.key) }
+                    if (saved.isEmpty()) Text("Tap any verse while reading to bookmark, highlight or add a note.", color = Color.Gray)
+                    LazyColumn { items(saved) { ref ->
+                        Column(Modifier.fillMaxWidth().clickable { selectedVerse = ref }.padding(vertical = 9.dp)) {
+                            Text(ref.label, color = Gold, fontWeight = FontWeight.Bold); Text(ref.text, color = if (lightTheme) Navy else Color.White)
+                            if (ref.key in bookmarks) Text("★ Bookmarked", color = Gold, fontSize = 11.sp)
+                            if (ref.key in highlights) Text("Highlighted", color = Gold, fontSize = 11.sp)
+                            notes[ref.key]?.let { Text("Note: $it", color = Color.Gray) }; Divider()
+                        }
+                    } }
+                }
+                "Prayer" -> {
+                    Text("Prayer journal", color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(prayerDraft, { prayerDraft = it }, Modifier.fillMaxWidth(), placeholder = { Text("Write a prayer or reflection...") }, minLines = 3)
+                    Button(onClick = { if (prayerDraft.isNotBlank()) { prayers.add(0, prayerDraft.trim()); prayerDraft = ""; save() } }, modifier = Modifier.fillMaxWidth()) { Text("Save prayer") }
+                    LazyColumn { items(prayers) { p -> Tile(p) {} } }
+                }
+                "More" -> {
+                    Text("More tools", color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Tile("Search every verse") { tab = "Search" }
+                    Tile("30-day reading plan") { tab = "Plan" }
+                    Tile("Appearance and font size") { tab = "Settings" }
+                    Tile("Share JB Bible") { share(VerseRef("JB Bible",1,1,"Discover the Bible with JB Bible.",translation)) }
+                }
+                "Search" -> {
+                    Text("Search all scriptures", color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(verseSearch, { verseSearch = it }, Modifier.fillMaxWidth(), placeholder = { Text("Enter a word or phrase") })
+                    val results = if (verseSearch.length >= 2) allVerses.filter { it.text.contains(verseSearch,true) }.take(120) else emptyList()
+                    Text("${results.size}${if (results.size == 120) "+" else ""} results", color = Color.Gray)
+                    LazyColumn { items(results) { ref -> Column(Modifier.fillMaxWidth().clickable { selectedVerse = ref }.padding(vertical = 8.dp)) { Text(ref.label, color = Gold); Text(ref.text, color = if (lightTheme) Navy else Color.White); Divider() } } }
+                }
+                "Plan" -> {
+                    Text("30-day Bible reading plan", color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text("Mark each day complete as you read.", color = Color.Gray)
+                    LazyColumn { items((1..30).toList()) { day ->
+                        Row(Modifier.fillMaxWidth().clickable { if (day in doneDays) doneDays.remove(day) else doneDays.add(day); save() }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(day in doneDays, { checked -> if (checked) doneDays.add(day) else doneDays.remove(day); save() })
+                            Text("Day $day • ${if (day <= 10) "Psalms" else if (day <= 20) "Proverbs" else "John"}", color = if (lightTheme) Navy else Color.White)
+                        }
+                    } }
+                    Text("${doneDays.size}/30 days completed", color = Gold)
+                }
+                "Settings" -> {
+                    Text("Appearance & reading", color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically) { Text("Light theme", color = if (lightTheme) Navy else Color.White, modifier = Modifier.weight(1f)); Switch(lightTheme, { lightTheme = it; save() }) }
+                    Text("Scripture font size: ${fontSize.toInt()} sp", color = if (lightTheme) Navy else Color.White)
+                    Slider(value = fontSize, onValueChange = { fontSize = it }, onValueChangeFinished = { save() }, valueRange = 14f..28f)
+                    Text("Your saved items and journal stay on this device.", color = Color.Gray)
+                }
             }
         }
     }
-}
 
-@Composable
-fun HomeScreen(onRead: () -> Unit, translation: String, onTranslation: (String) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("Welcome to your Bible", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-        Text("A quiet place to read, reflect and grow in faith.", color = Color.LightGray)
-        Surface(color = Color(0xFF1D3150), shape = RoundedCornerShape(22.dp)) {
-            Column(Modifier.padding(20.dp)) {
-                Text("VERSE OF THE DAY", color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(12.dp))
-                Text("“The LORD is my shepherd; I shall not want.”", color = Color.White, fontSize = 22.sp, lineHeight = 31.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(10.dp))
-                Text("Psalm 23:1 • KJV", color = Gold)
+    selectedVerse?.let { ref ->
+        AlertDialog(onDismissRequest = { selectedVerse = null }, title = { Text(ref.label) }, text = { Column {
+            Text(ref.text)
+            notes[ref.key]?.let { Text("Your note: $it", color = Color.Gray) }
+        } }, confirmButton = {
+            TextButton(onClick = { if (ref.key in bookmarks) bookmarks.remove(ref.key) else bookmarks.add(ref.key); save() }) { Text(if (ref.key in bookmarks) "Remove bookmark" else "Bookmark") }
+        }, dismissButton = {
+            Row {
+                TextButton(onClick = { if (ref.key in highlights) highlights.remove(ref.key) else highlights.add(ref.key); save(); selectedVerse = null }) { Text(if (ref.key in highlights) "Unhighlight" else "Highlight") }
+                TextButton(onClick = { noteDraft = notes[ref.key] ?: ""; noteDialog = true }) { Text("Note") }
+                TextButton(onClick = { share(ref); selectedVerse = null }) { Text("Share") }
             }
-        }
-        Button(onClick = onRead, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Navy)) {
-            Icon(Icons.Default.MenuBook, null); Spacer(Modifier.width(8.dp)); Text("Start reading", fontWeight = FontWeight.Bold)
-        }
-        Text("SELECT YOUR TRANSLATION", color = Gold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("KJV","WEB").forEach { v -> FilterChip(selected = translation == v, onClick = { onTranslation(v) }, label = { Text(v) }) }
-        }
-        Text("66 books • 1,189 chapters • Offline scripture", color = Color.LightGray, fontSize = 13.sp)
-        Spacer(Modifier.weight(1f))
-        Text("Made with faith  •  JB", color = Color.LightGray, fontSize = 12.sp)
+        })
     }
+    if (noteDialog && selectedVerse != null) AlertDialog(onDismissRequest = { noteDialog = false }, title = { Text("Add a note") },
+        text = { OutlinedTextField(noteDraft, { noteDraft = it }, placeholder = { Text("Write your note") }, minLines = 3) },
+        confirmButton = { TextButton(onClick = { val key = selectedVerse!!.key; if (noteDraft.isBlank()) notes.remove(key) else notes[key] = noteDraft.trim(); save(); noteDialog = false; selectedVerse = null }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = { noteDialog = false }) { Text("Cancel") } })
 }
 
 @Composable
-fun EmptyScreen(message: String, icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    Column(Modifier.fillMaxWidth().padding(top = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(icon, null, tint = Gold, modifier = Modifier.size(48.dp))
-        Spacer(Modifier.height(14.dp))
-        Text(message, color = Color.LightGray)
+fun Tile(label: String, onClick: () -> Unit) {
+    Surface(color = Color(0xFF172640), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onClick() }) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = Color.White, modifier = Modifier.weight(1f))
+            Icon(Icons.Default.ChevronRight, null, tint = Gold)
+        }
     }
 }
