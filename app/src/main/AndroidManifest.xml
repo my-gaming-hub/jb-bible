@@ -2,6 +2,8 @@
     <application
         android:allowBackup="true"
         android:label="JB Bible"
+        android:icon="@drawable/jb_bible_logo"
+        android:roundIcon="@drawable/jb_bible_logo"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
