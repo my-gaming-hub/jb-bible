@@ -75,7 +75,7 @@ fun BibleApp() {
             val parsed = mutableListOf<BookText>()
             for (i in 0 until bookArray.length()) {
                 val b = bookArray.getJSONObject(i)
-                val name = b.optString("book")
+                val name = b.optString("englishName", b.optString("book"))
                 val chapterArray = b.optJSONArray("chapters") ?: org.json.JSONArray()
                 val chapters = mutableListOf<ChapterText>()
                 for (j in 0 until chapterArray.length()) {
@@ -85,7 +85,7 @@ fun BibleApp() {
                     val verses = mutableListOf<VerseLine>()
                     for (k in 0 until verseArray.length()) {
                         val v = verseArray.getJSONObject(k)
-                        verses.add(VerseLine(v.optInt("verse", k + 1), v.optString("text")))
+                        verses.add(VerseLine(v.optInt("number", k + 1), v.optString("text")) )
                     }
                     chapters.add(ChapterText(chapterNumber, verses))
                 }
